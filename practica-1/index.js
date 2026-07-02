@@ -1,9 +1,16 @@
 const express = require('express');
-const mongoose = require('mongoose'); // Importamos Mongoose para MongoDB
+const mongoose = require('mongoose');
+const cors = require('cors');
+const bcrypt = require('bcryptjs');
+const jwt = require('jsonwebtoken');
+
 const app = express();
 const port = 3000;
 
 app.use(express.json());
+app.use(cors()); 
+
+const SECRET_KEY = "mi_clave_super_secreta_ito"; 
 
 // ==========================================
 // 1. CONEXIÓN A MONGODB
@@ -16,8 +23,8 @@ mongoose.connect('mongodb://127.0.0.1:27017/mi_api_db')
 // 2. MODELOS (COLECCIONES)
 // ==========================================
 const Usuario = mongoose.model('Usuario', new mongoose.Schema({
-  usuario: String,
-  password: String,
+  usuario: { type: String, required: true },
+  password: { type: String, required: true },
   rol: String
 }));
 
@@ -32,70 +39,105 @@ const Cliente = mongoose.model('Cliente', new mongoose.Schema({
 }));
 
 // ==========================================
-// 3. RUTAS - USUARIOS
+// 3. ZONA PÚBLICA
 // ==========================================
-app.get('/usuarios', async (req, res) => res.json(await Usuario.find()));
-
-app.get('/usuarios/:id', async (req, res) => res.json(await Usuario.findById(req.params.id)));
-
 app.post('/usuarios', async (req, res) => {
-    const nuevo = new Usuario(req.body);
-    await nuevo.save();
-    res.status(201).json({ mensaje: 'Usuario creado', usuario: nuevo });
+    try {
+        const { usuario, password, rol } = req.body;
+        const passwordEncriptada = await bcrypt.hash(password, 10);
+        const nuevoUsuario = new Usuario({ usuario, password: passwordEncriptada, rol });
+        await nuevoUsuario.save();
+        res.status(201).json({ mensaje: 'Usuario creado exitosamente', usuario: nuevoUsuario });
+    } catch (error) {
+        res.status(400).json({ mensaje: 'Error al registrar', error: error.message });
+    }
 });
 
-app.put('/usuarios/:id', async (req, res) => {
+app.post('/login', async (req, res) => {
+    try {
+        const { usuario, password } = req.body;
+        const user = await Usuario.findOne({ usuario: usuario });
+        if (!user) return res.status(404).json({ mensaje: 'Usuario no encontrado' });
+
+        const passwordValida = await bcrypt.compare(password, user.password);
+        if (!passwordValida) return res.status(401).json({ mensaje: 'Contraseña incorrecta' });
+
+        // Aquí guardamos el rol en el token
+        const token = jwt.sign({ id: user._id, rol: user.rol }, SECRET_KEY, { expiresIn: '3m' });
+        res.json({ mensaje: 'Login exitoso', token });
+    } catch (error) {
+        res.status(500).json({ mensaje: 'Error en el servidor', error: error.message });
+    }
+});
+
+// ==========================================
+// 4. LOS CADENEROS (MIDDLEWARES)
+// ==========================================
+
+// Cadenero 1: Verifica que traigas un Token válido (Aplica para TODOS)
+const verificarToken = (req, res, next) => {
+    const token = req.header('Authorization');
+    if (!token) return res.status(403).json({ mensaje: 'Acceso denegado. Se requiere Token.' });
+
+    try {
+        const tokenLimpio = token.startsWith('Bearer ') ? token.slice(7, token.length) : token;
+        const verificado = jwt.verify(tokenLimpio, SECRET_KEY);
+        req.user = verificado; // Guardamos los datos del token para usarlos después
+        next(); 
+    } catch (error) {
+        res.status(401).json({ mensaje: 'Token inválido o expirado' });
+    }
+};
+
+// Cadenero 2: Verifica que tu rol sea administrador (Solo aplica para POST, PUT, DELETE)
+const verificarAdministrador = (req, res, next) => {
+    // Aceptamos "admin" o "administrador" por si lo escribiste diferente al registrarte
+    if (req.user.rol !== 'administrador' && req.user.rol !== 'admin') {
+        return res.status(403).json({ mensaje: 'Acceso denegado: Tu rol de usuario solo permite lectura (GET).' });
+    }
+    next();
+};
+
+// Activar el Cadenero 1 para TODO lo que esté abajo
+app.use(verificarToken);
+
+// ==========================================
+// 5. ZONA PROTEGIDA (Operaciones CRUD)
+// ==========================================
+
+// --- Usuarios ---
+app.get('/usuarios', async (req, res) => res.json(await Usuario.find()));
+app.get('/usuarios/:id', async (req, res) => res.json(await Usuario.findById(req.params.id)));
+// Le inyectamos el Cadenero 2 a las modificaciones:
+app.put('/usuarios/:id', verificarAdministrador, async (req, res) => {
     const actualizado = await Usuario.findByIdAndUpdate(req.params.id, req.body, { new: true });
     res.json({ mensaje: 'Usuario actualizado', usuario: actualizado });
 });
-
-app.delete('/usuarios/:id', async (req, res) => {
+app.delete('/usuarios/:id', verificarAdministrador, async (req, res) => {
     const eliminado = await Usuario.findByIdAndDelete(req.params.id);
     res.json({ mensaje: 'Usuario eliminado', usuario: eliminado });
 });
 
-// ==========================================
-// 4. RUTAS - ARTÍCULOS
-// ==========================================
+// --- Artículos ---
 app.get('/articulos', async (req, res) => res.json(await Articulo.find()));
-
-app.get('/articulos/:id', async (req, res) => res.json(await Articulo.findById(req.params.id)));
-
-app.post('/articulos', async (req, res) => {
+app.post('/articulos', verificarAdministrador, async (req, res) => {
     const nuevo = new Articulo(req.body);
     await nuevo.save();
     res.status(201).json({ mensaje: 'Artículo creado', articulo: nuevo });
 });
-
-app.put('/articulos/:id', async (req, res) => {
-    const actualizado = await Articulo.findByIdAndUpdate(req.params.id, req.body, { new: true });
-    res.json({ mensaje: 'Artículo actualizado', articulo: actualizado });
-});
-
-app.delete('/articulos/:id', async (req, res) => {
+app.delete('/articulos/:id', verificarAdministrador, async (req, res) => {
     const eliminado = await Articulo.findByIdAndDelete(req.params.id);
     res.json({ mensaje: 'Artículo eliminado', articulo: eliminado });
 });
 
-// ==========================================
-// 5. RUTAS - CLIENTES
-// ==========================================
+// --- Clientes ---
 app.get('/clientes', async (req, res) => res.json(await Cliente.find()));
-
-app.get('/clientes/:id', async (req, res) => res.json(await Cliente.findById(req.params.id)));
-
-app.post('/clientes', async (req, res) => {
+app.post('/clientes', verificarAdministrador, async (req, res) => {
     const nuevo = new Cliente(req.body);
     await nuevo.save();
     res.status(201).json({ mensaje: 'Cliente creado', cliente: nuevo });
 });
-
-app.put('/clientes/:id', async (req, res) => {
-    const actualizado = await Cliente.findByIdAndUpdate(req.params.id, req.body, { new: true });
-    res.json({ mensaje: 'Cliente actualizado', cliente: actualizado });
-});
-
-app.delete('/clientes/:id', async (req, res) => {
+app.delete('/clientes/:id', verificarAdministrador, async (req, res) => {
     const eliminado = await Cliente.findByIdAndDelete(req.params.id);
     res.json({ mensaje: 'Cliente eliminado', cliente: eliminado });
 });
@@ -104,5 +146,5 @@ app.delete('/clientes/:id', async (req, res) => {
 // 6. INICIAR SERVIDOR
 // ==========================================
 app.listen(port, '0.0.0.0', () => {
-    console.log(`API de Express con MongoDB ejecutándose en el puerto ${port}`);
+    console.log(`API Segura con Roles ejecutándose en el puerto ${port}`);
 });
