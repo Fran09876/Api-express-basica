@@ -8,7 +8,22 @@ const app = express();
 const port = 3000;
 
 app.use(express.json());
-app.use(cors()); 
+
+const opcionesCors = {
+        origin: [
+        'http://localhost:8080', 
+        'http://127.0.0.1:5500',
+        'http://10.168.72.6:8080' // La IP de tu compañero
+    ],
+    // 2. Le decimos qué métodos están permitidos (incluyendo el OPTIONS problemático)
+    methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
+    // 3. Le decimos qué encabezados especiales vamos a dejar pasar
+    allowedHeaders: ['Content-Type', 'Authorization']
+};
+
+// Aplicamos la configuración
+app.use(cors(opcionesCors));
+
 
 const SECRET_KEY = "mi_clave_super_secreta_ito"; 
 
